@@ -1,128 +1,186 @@
-"""Compare exponential, minimum-energy, and Hahn counterdiabatic pulses.
+"""Figures 8 and 12 for dispersive readout at one complex excited-state target.
 
-The CD correction uses the given formula and chi_z=sigma*chi for sigma=-1.
-Hahn amplitude is calibrated as in the existing program for every chi.
-Each pulse uses a fixed homodyne phase and uniform integration.
-SNR values use the previous convention divided by sqrt(2).
+Run python Fig8_Fig12.py to write both PDFs and 300 dpi PNGs next to the script.
+Dependencies: NumPy, SciPy, Matplotlib and SciencePlots. Time in ns, rates in rad/ns.
+The reference ramp fixes the target phase once at the nominal dispersive shift.
 """
 from pathlib import Path
 import argparse
 import numpy as np
 from scipy.integrate import cumulative_trapezoid, solve_ivp, simpson
-from coherent_minimum_energy import minimum_energy_solution, real_hahn_target
+
+MHZ = 2 * np.pi * 1e-3
+T = 80.0  # Minimum-energy and CD durations in ns.
+
+
+def ramp(t):
+    return np.sin(np.pi * t / (2 * T))**2
+
+
+def minimum_time(radius, kappa, bound):
+    """Shortest time from vacuum for a bounded complex envelope."""
+    if kappa == 0:
+        return radius / bound
+    fraction = kappa * radius / (2 * bound)
+    if fraction >= 1:
+        raise ValueError("The target is not reachable in finite time at this drive bound.")
+    return -2 * np.log1p(-fraction) / kappa
+
+
+def common_target(args, kappa, chi_ref):
+    """Set the target once. The phase comes from the nominal real sin^2 ramp."""
+    if args.optimal_target is not None:
+        return args.optimal_target
+    radius = np.sqrt(args.target_photons if args.target_photons is not None else 8.0)
+    if args.theta is not None:
+        # --theta sets arg epsilon_Time(0) at the reference chi.
+        tf = minimum_time(radius, kappa, args.epsilon0)
+        return -radius * np.exp(1j * (args.theta - chi_ref * tf))
+    t = np.linspace(0., T, 8001)
+    alpha = -simpson(np.exp(-(kappa / 2 + 1j * chi_ref) * (T - t)) * ramp(t), x=t)
+    return radius * alpha / abs(alpha)
+
+
+def pulse_set(kappa, chi, target, bound):
+    """Prescribe alpha_e(tf)=target. The g branch sees the identical drive."""
+    lam_e = kappa / 2 + 1j * chi
+    tf_min = minimum_time(abs(target), kappa, bound)
+    rate = 1 / T if kappa == 0 else kappa / (-np.expm1(-kappa * T))
+
+    def energy(t):
+        return -rate * target * np.exp(-lam_e.conjugate() * (T - t))
+
+    def time(t):
+        return -bound * (target / abs(target)) * np.exp(1j * chi * (tf_min - t))
+
+    def cd(t):
+        # epsilon = -d(alpha_e)/dt - lam_e*alpha_e, alpha_e=target*ramp.
+        dramp = np.pi / (2 * T) * np.sin(np.pi * t / T)
+        return -target * (lam_e * ramp(t) + dramp)
+
+    return {"Energy": (energy, T), "Time": (time, tf_min), "CD": (cd, T)}
+
+
+def kernel(u, kappa, chi):
+    """Integrated response K(u) used as an independent check of the ODE."""
+    lam_e = kappa / 2 + 1j * chi
+    if lam_e == 0:
+        return np.zeros_like(u, dtype=complex)
+    response = -np.expm1(-lam_e * u) / lam_e
+    return response.conjugate() - response
+
+
+def homodyne(t, z, phi, kappa, eta):
+    """Uniform integration with fixed phase(s). Accepts a scalar or phase grid."""
+    phase = np.asarray(phi)
+    projection = (z.reshape((-1,) + (1,) * phase.ndim) * np.exp(-1j * phase)).real
+    snr = np.zeros_like(projection)
+    norm = np.sqrt(2 * eta * kappa / t[1:])
+    snr[1:] = norm.reshape((-1,) + (1,) * phase.ndim) * abs(projection[1:])
+    return snr
+
+
+def simulate(drive, tf, kappa, chi, eta):
+    """Integrate alpha_e, alpha_g, and the complex integrated separation."""
+    t = np.linspace(0., tf, 4001)
+    lam_e = kappa / 2 + 1j * chi
+
+    def rhs(s, state):
+        e, g, _ = state
+        u = drive(s)
+        return [-lam_e * e - u, -lam_e.conjugate() * g - u, e - g]
+
+    solution = solve_ivp(rhs, (0., tf), [0j, 0j, 0j], t_eval=t,
+                         method="DOP853", rtol=2e-12, atol=2e-14)
+    if not solution.success:
+        raise RuntimeError(solution.message)
+    e, g, z = solution.y
+    eps = drive(t)
+    phi = np.angle(z[-1])
+    snr = homodyne(t, z, phi, kappa, eta)
+    # The factor 500 includes 1/2 in J_E and the ns^-1 -> us^-1 conversion.
+    cost = 500 * cumulative_trapezoid(abs(eps)**2, x=t, initial=0.)
+    total = 500 * simpson(abs(eps)**2, x=t)
+    np.testing.assert_allclose(cost[-1], total, rtol=2e-7, atol=1e-8)
+    np.testing.assert_allclose(z[-1], simpson(kernel(tf - t, kappa, chi) * eps, x=t),
+                               rtol=1e-9, atol=1e-9)
+    return dict(t=t, e=e, g=g, z=z, phi=phi, eps=eps, cost=cost, J=total, snr=snr)
+
+
+def compare(chi_mhz, kappa, target, bound, eta):
+    chi = chi_mhz * MHZ
+    cases = {}
+    for name, (drive, tf) in pulse_set(kappa, chi, target, bound).items():
+        v = simulate(drive, tf, kappa, chi, eta)
+        np.testing.assert_allclose(v["e"][-1], target, rtol=1e-9, atol=1e-10)
+        if name == "CD":
+            np.testing.assert_allclose(v["e"], target * ramp(v["t"]), rtol=2e-9, atol=2e-10)
+        if name == "Time":
+            np.testing.assert_allclose(abs(v["eps"]), bound, rtol=1e-10)
+        cases[name] = v
+    return cases
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--chi-mhz', type=float, nargs='+', default=[-5., -2., -.5])
-    p.add_argument('--kappa-mhz', type=float, default=5.)
-    p.add_argument('--epsilon0', type=float, default=2*np.pi*10e-3, help='Constant drive magnitude in ns^-1 (default: epsilon0/(2*pi)=10 MHz)')
-    p.add_argument('--target-photons', type=float, default=8.)
-    p.add_argument('--optimal-target', type=complex, default=2+2j,
-                   help='Fixed sigma=-1 coherent target for 80 ns optimal pulse')
-    p.add_argument('--eta', type=float, default=1.)
-    p.add_argument('--theta', type=float, default=0.)
+    p.add_argument("--chi-mhz", type=float, nargs="+", default=[-5., -2., -.5],
+                   help="Signed chi/(2 pi) values. Use one value per magnitude.")
+    p.add_argument("--kappa-mhz", type=float, default=5.)
+    p.add_argument("--epsilon0", type=float, default=10 * MHZ,
+                   help="Minimum-time drive bound in rad/ns (default 2 pi x 10 MHz).")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--target-photons", type=float, help="Target photon number on e (default 8).")
+    group.add_argument("--optimal-target", type=complex,
+                       help="Set the common complex target directly, e.g. 2+2j.")
+    p.add_argument("--eta", type=float, default=1., help="Homodyne detection efficiency.")
+    p.add_argument("--theta", type=float, help="Initial drive phase of the nominal minimum-time pulse in rad.")
     p.add_argument('--save', default=Path(__file__).resolve().with_name('Fig8.pdf'), help='Pulse and energy figure')
     p.add_argument('--save-snr', default=Path(__file__).resolve().with_name('Fig12.pdf'), help='Separate SNR figure')
     args = p.parse_args()
-    if args.kappa_mhz < 0 or args.epsilon0 <= 0 or args.target_photons <= 0 or not 0 <= args.eta <= 1:
-        p.error('Require nonnegative kappa, positive epsilon0 and photon target, and eta in [0,1]')
-    kappa = 2*np.pi*1e-3*args.kappa_mhz
-    cases=[]
-    for chi_mhz in args.chi_mhz:
-        chi = 2*np.pi*1e-3*chi_mhz
-        epsilon0 = args.epsilon0
-        requested = np.sqrt(args.target_photons)
-        if kappa == 0:
-            T = requested/epsilon0
-        else:
-            scaled = requested*kappa/(2*epsilon0)
-            if scaled >= 1:
-                p.error(f'chi={chi_mhz:g} MHz: resonant steady-state amplitude cannot reach the target in finite time')
-            T = -2*np.log1p(-scaled)/kappa
-        t = np.linspace(0,T,4001)
-        def alpha(time, sigma):
-            effective=kappa/2+1j*(sigma+1)*chi
-            response=time.astype(complex) if abs(effective)<1e-14 else -np.expm1(-effective*time)/effective
-            return -epsilon0*np.exp(1j*(chi*time+args.theta))*response
-        plus, minus=alpha(t,1),alpha(t,-1)
-        def rhs(time,state):
-            drive=epsilon0*np.exp(1j*(chi*time+args.theta))
-            return -(kappa/2+1j*chi*np.array([1,-1]))*state-drive
-        sol=solve_ivp(rhs,(0,T),[0j,0j],t_eval=t,method='DOP853',rtol=1e-11,atol=1e-13)
-        if not sol.success:
-            raise RuntimeError(sol.message)
-        np.testing.assert_allclose(sol.y,np.vstack([plus,minus]),rtol=2e-8,atol=2e-10)
-        np.testing.assert_allclose(abs(minus[-1])**2,args.target_photons,rtol=2e-10)
-        integral=cumulative_trapezoid(plus-minus,t,initial=0)
-        phi=np.angle(integral[-1])
-        snr=np.zeros_like(t)
-        snr[1:]=(2/np.sqrt(2))*np.sqrt(args.eta*kappa)*np.abs(np.real(np.exp(-1j*phi)*integral[1:]))/np.sqrt(t[1:])
-        optimal_T = 80.
-        t_opt = np.linspace(0, optimal_T, 4001)
-        optimal_params=(optimal_T,chi,kappa,-1,args.optimal_target,0j)
-        drive_opt, minus_opt, fluence_opt=minimum_energy_solution(t_opt,*optimal_params)
-        def rhs_opt(time,state):
-            drive=minimum_energy_solution(time,*optimal_params)[0]
-            return -(kappa/2+1j*chi)*state-drive
-        opt_sol=solve_ivp(rhs_opt,(0,optimal_T),[0j],t_eval=t_opt,method='DOP853',rtol=1e-11,atol=1e-13)
-        if not opt_sol.success:
-            raise RuntimeError(opt_sol.message)
-        plus_opt=opt_sol.y[0]
-        np.testing.assert_allclose(minus_opt[-1],args.optimal_target,rtol=2e-10,atol=2e-10)
-        opt_integral=cumulative_trapezoid(plus_opt-minus_opt,t_opt,initial=0)
-        opt_phi=np.angle(opt_integral[-1])
-        opt_snr=np.zeros_like(t_opt)
-        opt_snr[1:]=(2/np.sqrt(2))*np.sqrt(args.eta*kappa)*np.abs(np.real(np.exp(-1j*opt_phi)*opt_integral[1:]))/np.sqrt(t_opt[1:])
-        # Real 80 ns Hahn envelope, calibrated using the existing reference.
-        _, hahn_amp = real_hahn_target(80., chi, kappa, -1, 2+2j, 0j)
-        chi_z = -chi  # CD branch is sigma=-1.
-        denominator = chi_z - 1j*kappa/2
-        if abs(denominator) < 1e-14:
-            p.error('CD denominator vanishes; choose nonzero chi or kappa')
-        def hahn(time):
-            return hahn_amp*np.sin(np.pi*time/(2*optimal_T))**2
-        def hahn_derivative(time):
-            return hahn_amp*np.pi/(2*optimal_T)*np.sin(np.pi*time/optimal_T)
-        def cd_pulse(time):
-            return hahn(time) - 1j*hahn_derivative(time)/denominator
-        def rhs_cd(time, state):
-            return -(kappa/2+1j*chi*np.array([1,-1]))*state-cd_pulse(time)
-        cd_sol = solve_ivp(rhs_cd,(0,optimal_T),[0j,0j],t_eval=t_opt,
-                           method='DOP853',rtol=1e-11,atol=1e-13)
-        if not cd_sol.success:
-            raise RuntimeError(cd_sol.message)
-        plus_cd, minus_cd = cd_sol.y
-        lam_selected = kappa/2 + 1j*chi_z
-        # For this sign convention CD makes the selected state track its instantaneous steady state.
-        np.testing.assert_allclose(minus_cd, -hahn(t_opt)/lam_selected, rtol=3e-8, atol=3e-10)
-        cd_integral = cumulative_trapezoid(plus_cd-minus_cd,t_opt,initial=0)
-        cd_phi = np.angle(cd_integral[-1])
-        cd_snr = np.zeros_like(t_opt)
-        cd_snr[1:] = (2/np.sqrt(2))*np.sqrt(args.eta*kappa)*np.abs(np.real(np.exp(-1j*cd_phi)*cd_integral[1:]))/np.sqrt(t_opt[1:])
-        cd_drive = cd_pulse(t_opt)
-        cd_fluence = simpson(abs(cd_drive)**2, x=t_opt)
-        cases.append((chi_mhz, t, snr, t_opt, opt_snr, cd_snr,
-                      abs(np.full_like(t,epsilon0)), abs(drive_opt), abs(cd_drive),
-                      abs(minus)**2, abs(minus_opt)**2, abs(minus_cd)**2, integral))
-        print(f'  CD: Hahn peak={hahn_amp:.9g} ns^-1, N_minus(T)={abs(minus_cd[-1])**2:.9g}, '
-              f'N_peak={np.max(abs(minus_cd)**2):.9g}, SNR={cd_snr[-1]:.9g}, '
-              f'fluence={cd_fluence:.9g}, LO={np.degrees(cd_phi):.5g} deg')
-        fluence_exp=epsilon0**2*T
-        print(f'chi/2pi={chi_mhz:g} MHz: exp T={T:.9g} ns, exp target={minus[-1]:.9g}; '
-              f'exp epsilon0={epsilon0:.9g} ns^-1, SNR={snr[-1]:.9g}, fluence={fluence_exp:.9g}; '
-              f'optimal T={optimal_T:g} ns, target={args.optimal_target:.9g}, SNR={opt_snr[-1]:.9g}, fluence={fluence_opt:.9g}; '
-              f'LO phases: exp={np.degrees(phi):.5g}, optimal={np.degrees(opt_phi):.5g} deg')
+    if not (args.kappa_mhz >= 0 and args.epsilon0 > 0 and 0 <= args.eta <= 1):
+        p.error("Require kappa >= 0, epsilon0 > 0 and 0 <= eta <= 1.")
+    if args.target_photons is not None and args.target_photons <= 0:
+        p.error("The target photon number must be positive.")
+    if args.optimal_target is not None and (args.optimal_target == 0 or args.theta is not None):
+        p.error("Specify a nonzero --optimal-target without --theta.")
+    nominal = next((c for c in args.chi_mhz if np.isclose(abs(c), 5.)), None)
+    if nominal is None:
+        p.error("Figures 8 and 12(b) require a dispersive shift of magnitude 5 MHz.")
+    if len(set(map(abs, args.chi_mhz))) != len(args.chi_mhz):
+        p.error("Specify only one signed shift for each magnitude.")
+    if Path(args.save).resolve().with_suffix(".png") == Path(args.save_snr).resolve().with_suffix(".png"):
+        p.error("Choose different output names for the two figures.")
+    kappa = args.kappa_mhz * MHZ
+    try:
+        target = common_target(args, kappa, nominal * MHZ)
+        if not np.isfinite(target) or abs(target) == 0:
+            p.error("Choose a finite nonzero target.")
+        minimum_time(abs(target), kappa, args.epsilon0)
+    except ValueError as exc:
+        p.error(str(exc))
+
+    print(f"Reference chi/(2 pi) = {nominal:g} MHz, shared alpha_e(tf) = {target:.10g}")
+    print("chi/2pi   pulse       tf [ns]    n_e(tf)    n_g(tf)   J_E [1/us]      SNR   phi/pi mod 1")
+    runs = {}
+    for shift in args.chi_mhz:
+        runs[shift] = compare(shift, kappa, target, args.epsilon0, args.eta)
+        for name, v in runs[shift].items():
+            print(f"{shift:7g}   {name:7s} {v['t'][-1]:11.6f} {abs(v['e'][-1])**2:10.6f}"
+                  f" {abs(v['g'][-1])**2:10.6f} {v['J']:12.6f} {v['snr'][-1]:9.6f}"
+                  f" {v['phi']/np.pi % 1:12.6f}")
 
     import matplotlib.pyplot as plt
     import scienceplots
     plt.style.use(['science','no-latex'])
     from matplotlib.lines import Line2D
-    matching = [case for case in cases if np.isclose(abs(case[0]), 5.)]
-    if not matching:
-        p.error('The pulse and energy figure requires a chi magnitude of 5 MHz')
-    (chi_mhz,t,snr,t_opt,opt_snr,cd_snr,drive_exp,drive_opt_abs,drive_cd,
-     photons_exp,photons_opt,photons_cd,exp_integral) = matching[0]
+
+    # Both figures use the same simulated records at the nominal shift.
+    selected = runs[nominal]
+    t = selected["Time"]["t"]
+    t_opt = selected["Energy"]["t"]
+    drive_exp = abs(selected["Time"]["eps"])
+    drive_opt_abs = abs(selected["Energy"]["eps"])
+    drive_cd = abs(selected["CD"]["eps"])
     fig_ab, axes_ab = plt.subplots(1, 2, figsize=(7, 3.0))
     for time, drive, color, style, label in [
         (t, drive_exp, 'C1', '--', 'time optimal'),
@@ -145,9 +203,12 @@ def main():
     if Path(args.save).suffix.lower() == ".pdf":
         fig_ab.savefig(Path(args.save).with_suffix(".png"), dpi=300)
 
-    heat_case_t = matching[0][1]
+    heat_case_t = selected["Time"]["t"]
     fig_snr, (ax_snr, ax_heat) = plt.subplots(1, 2, figsize=(7.4, 4.1))
-    for i, (chi_mhz,t,snr,t_opt,opt_snr,cd_snr,*_) in enumerate(cases):
+    for i, records in enumerate(runs.values()):
+        t, snr = records["Time"]["t"], records["Time"]["snr"]
+        t_opt, opt_snr = records["Energy"]["t"], records["Energy"]["snr"]
+        cd_snr = records["CD"]["snr"]
         color = f'C{i%10}'
         for time, curve_snr, style in [(t,snr,'--'),(t_opt,opt_snr,'-'),(t_opt,cd_snr,':')]:
             normalized_time = time/time[-1]
@@ -159,15 +220,11 @@ def main():
     ax_snr.xaxis.label.set_size(15); ax_snr.yaxis.label.set_size(15)
     ax_snr.tick_params(axis='both',labelsize=11); ax_snr.grid(False)
     ax_snr.text(-.1,1.12,'(a)',transform=ax_snr.transAxes,fontsize=15,va='top')
-    # A single fixed LO angle is applied to the whole record at each pixel.
-    # The same sigma=-1 exp-pulse trajectory and uniform-integration noise
-    # convention are used as for the 5 MHz exp curve in panel (a).
+    # Scan fixed LO phases for the exact minimum-time record used in panel (a).
     heat_time = heat_case_t[::8]
-    heat_integral = exp_integral[::8]
+    heat_integral = selected["Time"]["z"][::8]
     normalized_angles = np.linspace(-1.,1.,361)
-    projection = np.real(heat_integral[:,None]*np.exp(-1j*np.pi*normalized_angles)[None,:])
-    heat_snr = np.zeros_like(projection)
-    heat_snr[1:] = (2/np.sqrt(2))*np.sqrt(args.eta*kappa)*np.abs(projection[1:])/np.sqrt(heat_time[1:,None])
+    heat_snr = homodyne(heat_time, heat_integral, np.pi * normalized_angles, kappa, args.eta)
     heat = ax_heat.pcolormesh(normalized_angles,heat_time/heat_case_t[-1],heat_snr,shading='auto',cmap='viridis',rasterized=True)
     ax_heat.set(xlabel=r'$\varphi/\pi$',ylabel=r'$t/t_f$',xlim=(-1,1),ylim=(0,1))
     ax_heat.xaxis.label.set_size(15); ax_heat.yaxis.label.set_size(15)
@@ -177,7 +234,7 @@ def main():
     colorbar.set_label('SNR',fontsize=12)
     colorbar.ax.tick_params(labelsize=10)
     color_handles = [Line2D([0],[0],color=f'C{i%10}',lw=2,
-                     label=fr'$|\chi|/2\pi={abs(case[0]):g}$ MHz') for i,case in enumerate(cases)]
+                     label=fr'$|\chi|/2\pi={abs(shift):g}$ MHz') for i,shift in enumerate(runs)]
     style_handles = [Line2D([0],[0],color='black',lw=2,ls=style,label=label)
                      for style,label in [('--','time optimal'),('-','energy optimal'),(':','CD')]]
     # fig_snr.legend(handles=color_handles+style_handles,loc='lower center',ncol=3,fontsize=15,frameon=False)

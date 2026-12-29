@@ -1,57 +1,60 @@
-# Optimal Control of a Dissipative Resonator and Dispersive Qubit Readout
+# Optimal control of dissipative resonators for coherent-state preparation and qubit readout
 
-This repository accompanies *Optimal Control for Open Quantum System in Circuit Quantum Electrodynamics*. The Python scripts model coherent-state preparation in a damped resonator and dispersive qubit readout in circuit QED. They compare drive pulses by integrated cost, transfer time, peak photon number, and homodyne signal-to-noise ratio (SNR).
+This repository contains the Python code, readout data, and reference plots for Figs. 2–12 of the paper. Figure 1 is a schematic. The calculations compare minimum-energy, minimum-time, counterdiabatic (CD), and reference drives for a damped resonator and for dispersive qubit readout.
 
-Two readout comparisons answer different questions. **At a fixed cavity endpoint**, how much drive cost does each pulse require, and what SNR does it produce? **At a fixed SNR**, how much drive cost can be saved if the final cavity states are free?
+The readout figures use two different constraints. In Fig. 4, two pulses reach the same final excited-state cavity amplitude, and their homodyne signal-to-noise ratios (SNRs) can differ. In Fig. 5, the pulses reach the same final SNR, and their cavity endpoints are free. The quantities compared there are drive cost and peak photon number.
 
 ## Quick start
 
-Download and extract the code archive from [Open-system-optimal](https://github.com/zm789888-mo/Open-system-optimal). If you used **Code → Download ZIP** and find a `.rar` file inside, extract that file as well. Open a terminal in the `python/` directory containing `coherent_minimum_energy.py`. Keep the scripts together because several import functions from neighboring files.
+Open a terminal in the directory containing this README. In a Python 3.11 virtual environment, install the versions used to test the plotting scripts.
 
-Use a Python 3 virtual environment. Python 3.11 is a suggested starting point. Install the dependencies and run the numerical check without opening a plot.
+~~~bash
+python -m pip install numpy==1.26.4 scipy==1.13.1 matplotlib==3.8.4 SciencePlots==2.2.2
+~~~
 
-```bash
-python -m pip install numpy "scipy>=1.12" "matplotlib>=3.6" SciencePlots
+Run the numerical check, then redraw Fig. 5 from the supplied CSV files.
+
+~~~bash
 python coherent_minimum_energy.py --no-plot
-```
+python Fig4_Fig5_Fig6.py --figure 5 --redraw
+~~~
 
-The check compares the analytical cavity trajectory and drive fluence with numerical integration. With the default settings, the selected branch should reach a mean photon number of 8 at 80 ns. The program also prints the maximum trajectory discrepancy.
+The first command compares the analytical cavity trajectory and drive fluence with numerical integration. The second writes `Fig5.pdf` and `Fig5.png` beside the script. Default plotting commands overwrite files with the same names. To keep all archived plots, run the scripts in a working copy of this directory.
 
-## Reproduce the main calculations
+## Figures and commands
 
-Run each script independently from the same directory. Use `--help` to inspect its options. The plotting scripts can overwrite existing output files with the same names.
+Each command below produces a PDF and a PNG for each listed figure. Keep the Python modules together so the plotting scripts can import the shared solvers.
 
-| Command | Calculation | Default output |
+| Figures | Command | Panels and quantities |
 | --- | --- | --- |
-| `python plot_single_cavity.py` | Drive cost, photon population, minimum transfer time, geometric efficiency, and pulse profiles | PDF and PNG files in `figures/` |
-| `python homodyne_snr.py` | Cavity trajectories and accumulated SNR at a common excited-state endpoint | `homodyne_snr_comparison.pdf` |
-| `python equal_snr_duration_tradeoff.py` | Rescale two pulse shapes to the same final SNR at each duration | `equal_snr_duration_tradeoff.csv` and PDF |
-| `python snr_constrained_duration_tradeoff.py` | Add the analytical minimum-cost pulse with free final cavity states | `snr_constrained_duration_tradeoff.csv` and PDF |
-| `python chi_kappa_robustness_snr.py` | Vary the dispersive shift and decay rate separately while keeping each drive and homodyne phase fixed | `homodyne_snr_robustness.pdf` |
+| 2, 3, 7 | `python Fig2_Fig3_Fig7.py` | Fig. 2 shows drive cost and photon population. Fig. 3 shows minimum transfer time and geometric efficiency. Fig. 7 shows drive phase and amplitude. The default resonator detuning is 25 kHz. |
+| 4–6 | `python Fig4_Fig5_Fig6.py --redraw` | Fig. 4 compares drives at a common endpoint. Fig. 5 compares drives at fixed SNR. Fig. 6 shows SNR robustness under independent variations of the decay rate and dispersive shift. The default selection also draws the falling-cos² comparison. |
+| 8, 12 | `python Fig8_Fig12.py` | Fig. 8 compares drive amplitude and integrated cost for three protocols. Fig. 12 compares their homodyne SNRs and shows the dependence on local oscillator phase. |
+| 9 | `python Fig9.py` | Trace-norm efficiency versus normalized cavity displacement, and cavity-field speed versus normalized time. |
+| 10, 11 | `python Fig10_Fig11.py` | Fig. 10 shows cavity trajectories and homodyne SNR for three dispersive shifts. Fig. 11 shows the SNR bands under separate ±20% variations of the decay rate and dispersive shift. |
 
-### Figure guide
+The archived PDFs are reference figures from the manuscript. Figs. 5, 6, and 8 were extracted directly from the paper. The other eight PDFs were matched to its embedded plots. All five plotting commands were run in a temporary directory to verify the output filenames. For Figs. 4–6, that check used the supplied CSVs. Pixel-level agreement with the archived figures has not been tested.
 
-For Figs. 2 and 3, `plot_single_cavity.py` uses a detuning of 25 kHz by default. It writes `Fig2_25kHz`, `Fig3_25kHz`, and `pulse_phase_amplitude_25kHz` in both PDF and PNG formats.
+## Readout data and recalculation
 
-**Revised readout figures.** If the extracted directory includes `plot_snr_revised.py`, use the following commands to recompute all readout figures in a separate directory or to regenerate only Fig. 5 from the saved data.
-
-```bash
-python plot_snr_revised.py --out results
-python plot_snr_revised.py --out results --figure 5 --redraw
-```
-
-| Selection | Comparison | Numerical data |
+| Figure | Supplied data | Contents |
 | --- | --- | --- |
-| `--figure 4` | Minimum-energy drive and rising $\sin^2$ ramp at a common endpoint | `Fig4_endpoint.csv` |
-| `--figure 5` | Drive cost and peak photon number at a common SNR over 10–250 ns | `Fig5_fixed_snr_traces.csv` and `Fig5_duration_scan.csv` |
-| `--figure 6` | Relative SNR under independent variations of $\kappa$ and $\chi$ by up to ±20% | `Fig6_robustness.csv` |
-| `--figure appendix` | Fixed-SNR optimum and falling $\cos^2$ ramp | Uses the Fig. 5 data |
+| 4 | `Fig4_endpoint.csv` | Complex drives, conditional cavity amplitudes, integrated SNR, and drive cost at a common endpoint |
+| 5 | `Fig5_fixed_snr_traces.csv`, `Fig5_duration_scan.csv` | Fixed-SNR time traces and a 10–250 ns duration scan |
+| 6 | `Fig6_robustness.csv` | Final SNR under independent sweeps of the resonator decay rate and dispersive shift |
 
-If `snr_figures_revised/` already contains all four CSV files, run `python plot_snr_revised.py --redraw` to regenerate the plots without solving the dynamics. Omit `--redraw` when changing simulation parameters.
+To solve the dynamics again and write fresh plots and CSVs to a separate directory, run the first command below. To redraw one figure using those new data, run the second.
+
+~~~bash
+python Fig4_Fig5_Fig6.py --out results
+python Fig4_Fig5_Fig6.py --out results --figure 5 --redraw
+~~~
+
+Select a single calculation with `--figure 4`, `--figure 5`, or `--figure 6`. The additional `--figure appendix` selection compares the fixed-SNR optimum with a falling cos² ramp using the Fig. 5 data. Omit `--redraw` when changing simulation parameters.
 
 ## Model and conventions
 
-The dispersive model propagates the two conditional cavity amplitudes from vacuum under a common complex drive,
+The dispersive model propagates two conditional cavity amplitudes from vacuum under a common complex drive,
 
 $$
 \dot{\alpha}_{\sigma}(t) =
@@ -59,18 +62,12 @@ $$
 -\varepsilon(t), \qquad \sigma=\pm 1.
 $$
 
-The readout calculations use uniform temporal integration. For each pulse, the local oscillator phase is chosen to maximize the integrated signal at the final time and remains fixed throughout the measurement. The nominal parameters are $\kappa/(2\pi)=5$ MHz, $\chi/(2\pi)=-5$ MHz, and detection efficiency $\eta=1$.
+The nominal readout parameters are $\kappa/(2\pi)=5$ MHz, $\chi/(2\pi)=-5$ MHz, and detection efficiency $\eta=1$. The SNR traces use uniform temporal integration. For each nominal pulse the local oscillator phase maximizes the integrated signal at the final time and stays fixed during readout. The phase map in Fig. 12 explicitly scans this angle.
 
-- **Units.** The single-resonator script uses microseconds. The readout scripts use nanoseconds and angular frequencies in rad/ns. The command-line options `--chi-mhz` and `--kappa-mhz` take frequencies divided by $2\pi$ in MHz.
-- **Drive cost.** The figures use $J_E=\frac{1}{2}\int_0^{t_f}|\varepsilon(t)|^2\,dt$. The fluence printed by `coherent_minimum_energy.py` is $2J_E$. Multiply a cost in ns⁻¹ by 1,000 to express it in µs⁻¹.
-- **Photon limits.** The duration scans flag threshold violations without reoptimizing the pulse. The standalone scripts default to a peak limit of 8. The revised Fig. 5 scan flags values above $n_{\mathrm{crit}}=100$. A fixed-SNR optimum that exceeds the chosen limit gives a lower bound on the feasible cost.
+- **Units.** Single-resonator calculations use microseconds. Dispersive-readout calculations use nanoseconds and angular frequencies in rad/ns. The `--chi-mhz` and `--kappa-mhz` options take frequencies divided by $2\pi$, in MHz.
+- **Drive cost.** The figures use $J_E=\frac12\int_0^{t_f}|\varepsilon(t)|^2\,dt$. The fluence printed by `coherent_minimum_energy.py` is $2J_E$. Multiply a cost in ns⁻¹ by 1,000 to express it in µs⁻¹.
+- **Photon limits.** Figure 5 flags peak populations above $n_{\mathrm{crit}}=100$ without reoptimizing the pulse. Where the fixed-SNR optimum exceeds the limit, its cost is a lower bound for a feasible pulse.
 
-### Reference values
+### Reference values at 80 ns
 
-At 80 ns, the endpoint-calibrated pulses both reach $|\alpha_e|^2=8$. The minimum-energy pulse gives an SNR of approximately **2.31134**, compared with **1.88784** for the rising ramp. The fixed-SNR scan uses the latter value as its default target. Rescaling the drives generally changes their final cavity states.
-
-## Additional comparisons
-
-- `optimal_chi_comparison.py` compares minimum-energy pulses designed for different dispersive shifts.
-- `rotating_pulse_snr.py` and `rotating_pulse_chi_comparison.py` evaluate rotating drives with constant amplitude.
-- `exp_optimal_cd_comparison.py` compares exponential, minimum-energy, and counterdiabatic drives.
+In the final row of `Fig4_endpoint.csv`, both endpoint-calibrated pulses reach $|\alpha_e|^2=8$. The minimum-energy pulse gives an SNR of **2.31134** and the rising sin² ramp gives **1.88784**. The latter sets the default target for the fixed-SNR scan in Fig. 5.
